@@ -1,0 +1,228 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{amsmath,amssymb}
+\usepackage{balance}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\textfloatsep}{5pt plus 1pt minus 1pt}
+\setlength{\floatsep}{4pt plus 1pt minus 1pt}
+\setlength{\intextsep}{4pt plus 1pt minus 1pt}
+\renewcommand{\arraystretch}{1.02}
+\hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue}
+
+% Shows a framed placeholder if a mid-term figure file is not in .
+\newcommand{\figorbox}[3]{\IfFileExists{#1}{\includegraphics[width=#2]{#1}}%
+  {\fbox{\parbox[c][#3][c]{\dimexpr#2-2\fboxsep-2\fboxrule}{\centering\scriptsize missing: \detokenize{#1}}}}}
+
+\title{Longitudinal ECG Modeling with Irregular Patient Histories}
+
+\author{
+\IEEEauthorblockN{Ziyu Yan, Peikun Guo, Akane Sano}\\
+\IEEEauthorblockA{Rice University, Houston, TX, USA\\
+\{zy68, pg34, as185\}@rice.edu}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Most electrocardiogram (ECG) foundation models analyze one recording at a time, although patients often have repeated ECGs. Using MIMIC-IV, we studied which parts of a patient's history add value beyond the current ECG. Frozen embeddings from five pretrained encoders captured physiologic features, but sequence models did not consistently outperform simple history averaging. We then turned to left ventricular ejection fraction (EF), which requires echocardiography. Direct EF regression from the ECG was imprecise and shrank toward the mean. Following a published task design, we predicted EF below 40\% within one year in heart failure patients whose last EF was above 40\%. An EF estimate from the current ECG reached an AUROC of 0.768. EF history alone reached 0.721, and adding it to the ECG raised the AUROC to 0.794. Recent history mattered more than older history, and earlier ECGs added little. On the same data, this approach outperformed end-to-end training. \href{https://github.com/yzyzyzyzyzyzy/ELEC-594/}{Github}.
+\end{abstract}
+
+\section{Introduction}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{proposed_model_architecture.pdf}
+\caption{Proposed longitudinal architecture. ECG embeddings and the actual time gaps enter a longitudinal encoder, and a direct pathway keeps the current ECG for diagnosis or future-risk prediction.}
+\label{fig:architecture}
+\end{figure*}
+
+Large ECG foundation models learn reusable representations through masked reconstruction, supervised pretraining, or contrastive learning\cite{na2024stmem,li2025ecgfounder,mckeen2025ecgfm,liu2024merl,shu2025clef}. They usually treat each ECG as an independent sample, although clinical repositories contain repeated ECGs from the same patient. Such recordings could establish a personal baseline and reveal physiologic change. Longitudinal ECG data, however, do not form a regular time series: patients have different numbers of recordings, intervals range from hours to years, and recording frequency itself reflects illness and health-care use.
+
+We first extracted frozen embeddings from five pretrained ECG encoders and compared simple history averaging, LSTM, and time-aware LSTM models on repeated ECGs. The embeddings captured physiologic features well, but the sequence models rarely outperformed a simple history mean and relied mainly on the latest ECG. Those targets, such as heart rate and QT interval, can be read from a single recording, which leaves history little to add. We therefore moved to a target that a single ECG cannot reveal to a clinician: left ventricular ejection fraction (EF), the percentage of blood the left ventricle ejects with each beat. A normal EF is about 50--70\%, and an EF of 40\% or lower defines heart failure with reduced EF and guides therapy\cite{heidenreich2022guideline}. EF is measured by echocardiography (echo), which is costly and infrequent, whereas ECGs are routine. Deep networks can detect reduced EF from the ECG\cite{attia2019screening,vaid2022lvrv}, and PULSE-HF recently combined ECG waveforms with a patient's prior EF measurements to forecast EF below 40\% within a year\cite{bergamaschi2026pulsehf}.
+
+EF therefore gives a concrete test of our central question: how much does a patient's history add beyond the current ECG? We first asked whether the current ECG alone can estimate EF. We then measured how much prior EF measurements and earlier ECGs add to the current ECG in detecting EF below 40\%, and which part of the history provides this gain. Our contributions are:
+\begin{itemize}
+\item \textbf{Task design.} We designed a clinical threshold task that separates the contributions of past echoes and the current ECG. In patients whose last EF was above 40\%, the current ECG alone was more informative than past echoes, and adding EF history improved it further.
+\item \textbf{Longitudinal finding.} Both sources matter, but the value of history depends on how recent it is, not how much of it there is.
+\item \textbf{Method.} On the same data, a simple two-step approach that learns current EF first outperformed end-to-end training of the PULSE-HF architecture.
+\end{itemize}
+
+\section{Methods}
+The project followed two stages. Stage 1 examined what existing ECG embeddings contain and whether sequence models extract more from repeated ECGs. Stage 2 used ejection fraction to test which parts of a patient's history add value.
+
+\subsection{Longitudinal Model and Irregular Time}
+For patient \(p\), the history available at index time \(t_{pk}\) is
+\begin{equation}
+\mathcal H_{p,k}=\{(X_{pi},t_{pi})\}_{i=1}^{k}, \qquad
+t_{p1}\leq\cdots\leq t_{pk},
+\end{equation}
+where \(X_{pi}\) is an ECG waveform and \(k\) may equal one. A shared waveform encoder gives \(e_{pi}=f_{\theta}(X_{pi})\). A longitudinal encoder produces
+\begin{equation}
+h_{p,k}=F_{\psi}\!\left(\{e_{pi},\phi(\Delta t_{pi})\}_{i=1}^{k}\right),
+\end{equation}
+where \(\phi(\Delta t)\) represents elapsed time. The final representation
+\begin{equation}
+z_{p,k}=\operatorname{Fuse}(e_{pk},h_{p,k})
+\end{equation}
+keeps a direct current-ECG pathway while allowing history to contribute. A length-one sequence remains valid. The architecture is illustrated in Fig.~\ref{fig:architecture}.
+
+Repeated ECGs are observed clinical events rather than measurements missing from a regular daily grid. We therefore model the observed sequence directly instead of interpolating unobserved ECGs or inserting empty visits, following the raw-data-based view of irregular medical time series\cite{sun2026ismtsreview}. We considered two ways of introducing time. First, elapsed time can be encoded as an input feature,
+\begin{equation}
+u_{pi}=\left[e_{pi}\,\Vert\,\phi(\Delta t_{pi})\right], \quad
+\phi(\Delta t)=\operatorname{MLP}\!\left(\log(1+\Delta t)\right),
+\end{equation}
+and the resulting tokens enter an ordinary LSTM or Transformer. Second, elapsed time can modify the temporal model itself. T-LSTM discounts selected memory components as a function of \(\Delta t\)\cite{baytas2017tlstm}. Both approaches allow older ECGs to receive less weight without assuming a fixed decay rate. They are compared with current-ECG-only and pooled-history baselines, so that any gain can be attributed separately to history and to explicit time modeling.
+
+\subsection{Data and Evaluation}
+MIMIC-IV-ECG contains 800,035 diagnostic 12-lead ECGs from 161,352 patients\cite{gow2023mimiciv}. The median patient has two ECGs, and the median positive interval between adjacent ECGs is 11.06 days (interquartile range 0.72--137.89). EF values came from structured measurements in MIMIC-IV-Echo\cite{gow2026mimicivecho}; we used single values or intervals no wider than 5 points (midpoint). Heart failure (HF) diagnoses (ICD-10 I50) came from ECG-linked encounters in MIMIC-IV-ECG-Ext-ICD\cite{strodthoff2024extICD}. All experiments used patient-level splits, and 3,574 patients were set aside before development for a one-time confirmation. Results are from five-fold patient-level cross-validation unless stated. AUROC was computed with equal weight per patient, and 95\% confidence intervals come from 2,000 patient-clustered paired bootstrap samples.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{single_ecg_physiology.png}
+\caption{Single-ECG physiologic probes. Pretraining improved heart-rate, QRS-duration, and QT-interval prediction for the four 12-lead encoders.}
+\label{fig:single-ecg}
+\end{figure*}
+
+\subsection{Stage 1: Embeddings and Sequence Models}
+On a cohort of 3,000 patients (about 26,000 ECGs), we extracted frozen embeddings from ST-MEM\cite{na2024stmem}, ECGFounder\cite{li2025ecgfounder}, ECG-FM\cite{mckeen2025ecgfm}, MERL\cite{liu2024merl}, and CLEF\cite{shu2025clef}. We first probed single embeddings for heart rate, QRS duration, and QT interval, and measured within-patient embedding distance against elapsed time. We then compared simple history, LSTM, and time-aware LSTM models on four longitudinal tasks: next-ECG embedding prediction, LVEF regression, low-EF classification, and heart-failure classification. Finally, we intervened on LSTM histories to see which observations drive prediction. After the mid-term, we also tried to separate each embedding into a patient-identity part and a disease part, using a network trained only to recognize patients.
+
+\subsection{Stage 2: Testing History on Ejection Fraction}
+We first asked whether the ECG can estimate EF directly. Each echo was paired with the closest eligible ECG in the preceding 7 days (14,008 pairs with a single EF value and 4,291 with a narrow EF interval, from 10,853 patients). We trained a small regression head on frozen ST-MEM embeddings and, for comparison, a 1D ResNet with four residual blocks on raw waveforms. We also fused the estimate with the patient's last measured EF using a weight chosen on training patients. Error is the patient-weighted mean absolute error (MAE) over 3,687 evaluation echoes from 2,530 patients.
+
+We then moved to a clinical threshold task following PULSE-HF\cite{bergamaschi2026pulsehf}. Prediction times were ECGs of patients with an HF diagnosis, at least one prior EF, and at least one EF within the following year. The main cohort comprised patients whose last EF was above 40\% (12,634 prediction times, 4,140 patients, 1,015 with an event); the label was any EF below 40\% within 365 days. Each patient contributed at most one prediction time per 30 days. Our two-step approach first estimates current EF from the ECG (AI-EF) with a ridge readout on frozen ST-MEM embeddings, trained on 37,135 ECG--echo pairs with nested cross-fitting. An L2-regularized logistic regression then combines AI-EF with the EF history: last EF and its age, EF at HF diagnosis, past-year EF count and summary statistics, and category flags. All models also include age, sex, and care-use features. We compared three inputs on the same prediction times: the current ECG alone (AI-EF without any EF), EF history alone, and both. Our main measure is the gain from adding EF history to the current ECG. We repeated this for three extended tasks: excluding events within the first 30 days, detecting EF below 40\% at an emergency or inpatient visit (echo within 7 days; last EF above 40\% and older than 30 days; no HF diagnosis required), and predicting recovery to 40\% or above when the last EF was below 40\%.
+
+To find which history is useful, we replaced the current ECG with an ECG recorded within 30 days of the last echo. We also added new ECG changes since that echo (e.g., new left bundle branch block or atrial fibrillation) and the deviation from the patient's own earlier ECGs.
+
+Finally, we compared the two-step approach with end-to-end training. PULSE-HF trains one network on the outcome: a 1D ResNet-18 ECG encoder and an EF-history MLP are summed and passed to an output MLP (5.5M parameters in total). Using the authors' public code and settings without tuning, we trained this network from scratch on the same folds (about 70,000 outcome-labeled ECGs). The two-step comparator used a 1D ResNet reader trained from scratch (0.4M parameters). Two variants started the network from the authors' public weights or from our reader's weights.
+
+\section{Results}
+\subsection{Stage 1: Embeddings Capture State, and Sequence Models Use Recency}
+Both pretrained and randomly initialized encoders supported the prediction of heart rate, QRS duration, and QT interval (Fig.~\ref{fig:single-ecg}). Pretraining improved all three for the four 12-lead encoders. A high-dimensional random feature map can preserve waveform variation even when its weights have no learned clinical meaning. Existing foundation-model embeddings therefore provide a useful physiologic state representation.
+
+Across time, within-patient embedding distance generally increased with elapsed time in all five encoders (Fig.~\ref{fig:embedding-distance}). Scaled squared Euclidean distance rose over short intervals and then reached a broad plateau, while cosine distance increased more clearly toward the longest intervals. Elapsed time is not necessarily the cause, because disease progression, lead placement, and devices can all vary with the interval. When we tried to separate identity from disease, the long-term stable part kept most of the clinical information. A vector trained only to recognize patients detected EF of 40\% or lower almost as well as the full embedding (AUROC 0.895 vs.\ 0.905), and removing identity information lowered this AUROC to 0.794.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{embedding_distance.png}
+\caption{Within-patient embedding distance by elapsed-time bin. Distance generally increased with the observed interval.}
+\label{fig:embedding-distance}
+\end{figure*}
+
+\begin{table}[t]
+\caption{Best history strategy across five encoders}
+\label{tab:four-tasks}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{lcccc}
+\toprule
+Task & Metric & Simple & LSTM & Time-aware \\
+\midrule
+Next ECG emb. & MSE & \textbf{4/5} & 0/5 & 1/5 \\
+LVEF & MAE  & \textbf{4/5} & 0/5 & 1/5 \\
+Low EF & AUPRC  & \textbf{3/5} & 2/5 & 0/5 \\
+Heart failure & AUPRC  & 0/5 & \textbf{3/5} & 2/5 \\
+\bottomrule
+\end{tabular}
+\vspace{0.5mm}
+
+\parbox{0.98\columnwidth}{\scriptsize Counts denote the best mean among these three strategies, not statistical significance. Simple history uses a calibrated mean for embedding prediction and current ECG plus mean history for downstream tasks.}
+\end{table}
+
+Sequence models did not consistently use this temporal information (Table~\ref{tab:four-tasks}). Simple aggregation gave the best mean for next-ECG embedding prediction and LVEF regression for four encoders and low-EF classification for three. Sequence models led heart-failure classification for all five encoders. A patient mean can estimate a stable personal center and suppress visit-level noise, whereas the LSTM must learn this operation from limited and irregular sequences. Not every task benefits from temporal information, so the value of temporal modeling must be evaluated for each endpoint. The intervention analysis explains this pattern (Fig.~\ref{fig:drop}). Dropping the most recent ECG caused the largest increase in error for every encoder, while dropping the oldest ECG or shuffling earlier history changed it little. The LSTM thus behaved mainly as a latest-state predictor. Because these targets can largely be read from a single ECG, we moved to EF in Stage 2.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.72\textwidth]{lstm_history_drop.png}
+\caption{Change in next-ECG embedding prediction error after LSTM history interventions. Positive values indicate worse performance.}
+\label{fig:drop}
+\end{figure*}
+
+\subsection{Direct EF Estimation Is Imprecise}
+The ST-MEM regressor reached an MAE of 9.74 EF points; the ResNet trained from scratch was worse (10.13--10.36). Estimates shrank toward the mean: low EF was overestimated and high EF underestimated by about 11 points (Fig.~\ref{fig:bias}). For reference, a published model trained on 715,890 ECGs reported MAEs of 5.84 internally and 6.14 externally on other cohorts\cite{vaid2022lvrv}. Carrying forward the last measured EF gave 8.19, and fusing it with the ECG estimate (ECG weight 0.24--0.35) lowered the error to 7.56, an improvement of 0.63 (95\% CI 0.52--0.75). The ECG is therefore better at updating a previous measurement than at replacing it, which led us to the threshold task.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{ef_regression_bias.pdf}
+\caption{Mean signed error of the ST-MEM EF regressor by true EF group; \(n\) is the number of evaluation echoes.}
+\label{fig:bias}
+\end{figure}
+
+\subsection{Which History Adds Value}
+In the main task, the current ECG alone reached an AUROC of 0.768, higher than EF history alone (0.721). Adding EF history to the current ECG raised the AUROC to 0.794 (Table~\ref{tab:main}). The gain was +0.026 (95\% CI +0.017 to +0.034), and the same pattern held in all three extended tasks. Ranking patients by the last EF alone gave 0.704, close to the full EF history, so most of the value of the history came from the most recent measurement. In the other direction, the current ECG added +0.073 (+0.060 to +0.084) to EF history. Compared with EF history alone, the combined model raised sensitivity from 84.0\% to 90.9\% at a fixed specificity of 48.2\%, and it was well calibrated (slope 1.05). The improvement over EF history was unchanged with a gradient-boosting history model (+0.072) and ranged from +0.066 to +0.080 across six alternative cohort and label definitions. The confirmation set showed the same direction, but it contained only 15 patients with an event.
+
+\begin{table}[t]
+\caption{AUROC by input on identical prediction times}
+\label{tab:main}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{lcccc}
+\toprule
+Task & ECG & EF hist. & Both & History gain \\
+\midrule
+EF\,\(<\)\,40\% in 1 yr & 0.768 & 0.721 & \textbf{0.794} & +0.026 (0.017, 0.034) \\
+\quad excl.\ first 30 d & 0.742 & 0.714 & \textbf{0.772} & +0.030 \\
+EF\,\(<\)\,40\% at visit & 0.837 & 0.741 & \textbf{0.853} & +0.016 \\
+Recovery & 0.760 & 0.695 & \textbf{0.780} & +0.020 \\
+\bottomrule
+\end{tabular}
+\vspace{0.5mm}
+
+\parbox{0.98\columnwidth}{\scriptsize ``ECG'' uses AI-EF without any EF input. History gain is Both minus ECG (95\% CI for the main task). All models include age, sex, and care use. Recovery: last EF \(<\)\,40\%, next EF \(\geq\)\,40\%.}
+\end{table}
+
+Older ECGs added little. In the subset with an ECG near the last echo (10,630 prediction times), adding that older ECG to EF history raised the AUROC from 0.726 to 0.742, whereas the current ECG raised it to 0.797. New ECG changes since the last echo added nothing (\(-\)0.001 for deterioration and recovery), even though new left bundle branch block, for example, was associated with lower recovery. Deviation from the patient's own earlier ECGs also added nothing in the visit task (+0.000). Extra ECG features on top of AI-EF did not help either: automated measurements changed the AUROC by 0.000, 32 embedding principal components by +0.002, and a task-specific embedding head was lower (\(-\)0.009).
+
+\subsection{Learning EF First Outperforms End-to-End Training}
+We retrained the PULSE-HF network on the same MIMIC-IV patients and folds, so that both approaches used the same ECGs and EF history and both ECG models were trained from scratch. On the 12,397 prediction times with available waveforms, our two-step approach reached an AUROC of 0.782, and the end-to-end network reached 0.751 (difference \(-\)0.031, 95\% CI \(-\)0.042 to \(-\)0.020; Table~\ref{tab:e2e}). Training settings did not explain this gap: a smaller batch size and different random seeds changed the result by less than 0.01. Starting the network from the authors' published weights raised it to 0.771, still below our approach. Finally, we replaced the network's ECG encoder with our EF reader, so that it started with knowledge of current EF, and trained the whole network end-to-end as before. It reached 0.789, similar to our approach. The advantage therefore comes from first learning current EF from paired echoes.
+
+\begin{table}[t]
+\caption{Two-step versus end-to-end training on the same data}
+\label{tab:e2e}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcc}
+\toprule
+Model & Params & AUROC \\
+\midrule
+Ours: EF reader + logistic regression & 0.4M & \textbf{0.782} \\
+PULSE-HF network, end-to-end from scratch & 5.5M & 0.751 \\
+\quad started from published weights & 5.5M & 0.771 \\
+\quad ECG encoder replaced by our EF reader & 1.1M & 0.789 \\
+\bottomrule
+\end{tabular}
+\vspace{0.5mm}
+
+\parbox{0.98\columnwidth}{\scriptsize All models trained on MIMIC-IV with the same patient folds. The published PULSE-HF model was developed on other cohorts and is not part of this comparison.}
+\end{table}
+
+\section{Discussion}
+Across both halves of the project, the recurring finding is that the most recent information dominates. In the first half, the LSTM relied on the latest ECG. In the EF tasks, the current ECG carried more information than all past echoes, and an ECG taken near the last echo added little. The full EF history was only slightly better than the last EF. History matters, but its value depends on how close it is to the present rather than on its length.
+
+The regression results explain why ECG history did not help. The AI-EF reader is compressed: a 10-point difference in true EF appears as about 4.7 points. A measurement model fitted to our data placed the per-reading ECG noise at about 16 EF points, compared with about 7 for echo. A difference between two ECG readings therefore has a standard deviation of roughly 22 EF points, wider than the clinically relevant changes. Consistently, estimating EF change from two AI-EF readings earlier in the project was less accurate than assuming no change (MAE 9.97 versus 8.33). Using a real echo as the anchor and the current ECG for the present state avoids this problem. A three-parameter Bayesian fusion of the two sources recovered about 80\% of the improvement over EF history.
+
+These findings shape the longitudinal model. Elapsed time should be an explicit input, and an anchor measurement such as EF should enter as a time-stamped modality rather than being ignored. A direct current-ECG pathway is essential. The comparison with end-to-end training suggests that, at single-center scale, an intermediate physiologic label (current EF from paired echoes) is more label-efficient than learning the outcome directly.
+
+\textbf{Limitations.} First, all experiments used MIMIC-IV from a single center, evaluated with cross-validation. The confirmation set was small, and the findings still need external validation on data such as the Houston Methodist cohort. Second, the labels were limited. We tested the value of history mainly on EF, and only patients who received an echo had labels. History may add different amounts for other targets, so the analysis should be extended to more diagnostic and prognostic tasks, such as other echo findings, mortality, and future heart failure events.
+
+\textbf{Future work.} Many patients have no recent echo, so we will develop ECG-led models and test whether ECG history becomes useful when no EF anchor is available, a setting suggested by our clinical collaborators. We will validate the two-step approach on Houston Methodist data and pretrain on its more than five million ECGs with time-aware and multimodal embeddings, aiming at reusable longitudinal patient representations.
+
+\section*{Acknowledgements}
+The authors acknowledge Houston Methodist for providing the longitudinal ECG data used in this project. MIMIC-IV, MIMIC-IV-ECG, and MIMIC-IV-Echo were accessed through PhysioNet under their data-use requirements.
+
+\section*{CRediT Author Statement}
+\textbf{Ziyu Yan:} Conceptualization, Methodology, Software, Validation, Formal analysis, Visualization.
+\textbf{Peikun Guo (Lab PhD student):} Conceptualization, Methodology.
+\textbf{Akane Sano:} Supervision, Conceptualization, Methodology.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
